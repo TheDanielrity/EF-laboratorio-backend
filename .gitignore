@@ -1,0 +1,12 @@
+node_modules/
+package-lock.json
+dist/
+.env
+.env.*
+!.env.example
+!/deploy/.env.ec2.example
+*.pem
+*.key
+*.ppk
+*.pfx
+*.p12
