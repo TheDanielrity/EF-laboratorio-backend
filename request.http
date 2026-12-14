@@ -1,0 +1,310 @@
+@host = http://localhost:3000
+@api = {{host}}/api
+@keycloak = http://localhost:8080
+@usuario = {{$dotenv KEYCLOAK_TEST_USER}}
+@clave = {{$dotenv KEYCLOAK_TEST_PASSWORD}}
+@clienteOidc = {{$dotenv KEYCLOAK_CLIENT_ID}}
+@token = {{login.response.body.access_token}}
+@usuarioRecepcion = {{$dotenv KEYCLOAK_RECEPCION_USER}}
+@claveRecepcion = {{$dotenv KEYCLOAK_RECEPCION_PASSWORD}}
+@tokenRecepcion = {{loginRecepcion.response.body.access_token}}
+@cliente = {{crearCliente.response.body.id_cliente}}
+@mesa = {{mesas.response.body.$[0].id_mesa}}
+
+### 1. Keycloak | 200
+# @name login
+POST {{keycloak}}/realms/restaurante-realm/protocol/openid-connect/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=password&client_id={{%clienteOidc}}&username={{%usuario}}&password={{%clave}}
+
+### 2. Verificar API, SQL Server y Redis | 200
+GET {{api}}/health
+
+### 3. Listar restaurantes públicos | 200
+# @name restaurantes
+GET {{api}}/restaurantes
+
+### 4. Listar mesas del primer restaurante | 200
+# @name mesas
+GET {{api}}/restaurantes/{{restaurantes.response.body.$[0].id_restaurante}}/mesas
+
+### 5. Crear cliente | 201
+# @name crearCliente
+POST {{api}}/clientes
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "nombre": "Valeria Rojas",
+  "correo": "valeria.{{$guid}}@example.test",
+  "telefono": "+51955501004",
+  "documento_identidad": "90000104"
+}
+
+### 6. Registrar reserva | 201
+# @name crearReserva
+POST {{api}}/reservas
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "id_cliente": {{cliente}},
+  "id_mesa": {{mesa}},
+  "fecha_hora_inicio": "{{$datetime iso8601 2 d}}",
+  "fecha_hora_fin": "{{$datetime iso8601 49 h}}",
+  "cantidad_personas": 2
+}
+
+### 7. Repetir de inmediato para demostrar el bloqueo de Redis | 409
+# Ejecuta dentro de los 10 segundos posteriores a la petición 6.
+POST {{api}}/reservas
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "id_cliente": {{cliente}},
+  "id_mesa": {{mesa}},
+  "fecha_hora_inicio": "{{crearReserva.response.body.fecha_hora_inicio}}",
+  "fecha_hora_fin": "{{crearReserva.response.body.fecha_hora_fin}}",
+  "cantidad_personas": 2
+}
+
+### 8. Repetir después de 10 segundos para demostrar el cruce en SQL Server | 409
+POST {{api}}/reservas
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "id_cliente": {{cliente}},
+  "id_mesa": {{mesa}},
+  "fecha_hora_inicio": "{{crearReserva.response.body.fecha_hora_inicio}}",
+  "fecha_hora_fin": "{{crearReserva.response.body.fecha_hora_fin}}",
+  "cantidad_personas": 2
+}
+
+### 9. Listar reservas | 200
+GET {{api}}/reservas
+Authorization: Bearer {{token}}
+
+### 10. Rechazar la escritura sin JWT | 401
+POST {{api}}/clientes
+Content-Type: application/json
+
+{
+  "nombre": "Persona sin sesión",
+  "correo": "prueba@example.test",
+  "telefono": "+51955501005",
+  "documento_identidad": "90000105"
+}
+
+### 11. Rechazar un cliente con correo inválido | 400
+POST {{api}}/clientes
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "nombre": "Diego",
+  "correo": "correo-invalido",
+  "telefono": "+51955501006",
+  "documento_identidad": "90000106"
+}
+
+### 12. Consultar catálogo antes del alta | 200
+GET {{api}}/restaurantes
+
+### 13. Incorporar restaurante como personal | 201
+# @name crearRestaurante
+POST {{api}}/restaurantes
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "nombre": "Casa del Campo",
+  "direccion": "Av. Primavera 120, Santiago de Surco",
+  "telefono": "+5115550110",
+  "aforo_total": 40
+}
+
+### 14. Confirmar que el catálogo incluye el nuevo restaurante | 200
+GET {{api}}/restaurantes
+
+### 15. Consultar el listado inicial de mesas | 200, lista vacía
+GET {{host}}{{crearRestaurante.response.body._links.mesas.href}}
+
+### 16. Registrar la primera mesa como personal | 201
+# @name crearMesa
+POST {{host}}{{crearRestaurante.response.body._links.registrarMesa.href}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "numero_mesa": 1,
+  "capacidad": 4,
+  "ubicacion": "Terraza"
+}
+
+### 17. Confirmar que el listado incluye la mesa registrada | 200
+GET {{host}}{{crearRestaurante.response.body._links.mesas.href}}
+
+### 18. Crear una reserva en el nuevo restaurante | 201
+# @name reservaNuevoRestaurante
+POST {{host}}{{crearMesa.response.body._links.reservar.href}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "id_cliente": {{cliente}},
+  "id_mesa": {{crearMesa.response.body.id_mesa}},
+  "fecha_hora_inicio": "{{$datetime iso8601 3 d}}",
+  "fecha_hora_fin": "{{$datetime iso8601 73 h}}",
+  "cantidad_personas": 4
+}
+
+### 19. Actualizar el aforo del restaurante | 200
+PATCH {{api}}/restaurantes/{{crearRestaurante.response.body.id_restaurante}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "aforo_total": 50
+}
+
+### 20. Actualizar la ubicación de la mesa | 200
+PATCH {{host}}{{crearRestaurante.response.body._links.mesas.href}}/{{crearMesa.response.body.id_mesa}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "ubicacion": "Salón principal"
+}
+
+### 21. Actualizar teléfono del cliente | 200
+PATCH {{api}}/clientes/{{cliente}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "telefono": "+51955501008"
+}
+
+### 22. Reprogramar la reserva | 200
+PATCH {{host}}{{reservaNuevoRestaurante.response.body._links.gestionar.href}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "fecha_hora_inicio": "{{$datetime iso8601 4 d}}",
+  "fecha_hora_fin": "{{$datetime iso8601 97 h}}"
+}
+
+### 23. Cancelar la reserva y liberar el horario | 200
+PATCH {{host}}{{reservaNuevoRestaurante.response.body._links.gestionar.href}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "estado": "CANCELADA"
+}
+
+### 24. Intentar eliminar un cliente con historial | 409
+DELETE {{api}}/clientes/{{cliente}}
+Authorization: Bearer {{token}}
+
+### 25. Crear cliente sin reservas | 201
+# @name clienteSinReservas
+POST {{api}}/clientes
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "nombre": "Cliente de prueba",
+  "correo": "temporal.{{$guid}}@example.test",
+  "telefono": "+51955501009",
+  "documento_identidad": "90000109"
+}
+
+### 26. Eliminar cliente sin historial | 204
+DELETE {{api}}/clientes/{{clienteSinReservas.response.body.id_cliente}}
+Authorization: Bearer {{token}}
+
+### 27. Retirar la mesa del servicio | 200
+PATCH {{host}}{{crearRestaurante.response.body._links.mesas.href}}/{{crearMesa.response.body.id_mesa}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "activo": false
+}
+
+### 28. Desactivar el restaurante | 200
+PATCH {{api}}/restaurantes/{{crearRestaurante.response.body.id_restaurante}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "activo": false
+}
+
+### 29. Obtener un token para el usuario recepcionista | 200
+# @name loginRecepcion
+POST {{keycloak}}/realms/restaurante-realm/protocol/openid-connect/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=password&client_id={{%clienteOidc}}&username={{%usuarioRecepcion}}&password={{%claveRecepcion}}
+
+### 30. Registrar cliente como recepcionista | 201
+# @name clienteRecepcion
+POST {{api}}/clientes
+Authorization: Bearer {{tokenRecepcion}}
+Content-Type: application/json
+
+{
+  "nombre": "Cliente de recepción",
+  "correo": "recepcion.{{$guid}}@example.test",
+  "telefono": "+51955501010",
+  "documento_identidad": "90000110"
+}
+
+### 31. Crear reserva como recepcionista | 201
+# @name reservaRecepcion
+POST {{api}}/reservas
+Authorization: Bearer {{tokenRecepcion}}
+Content-Type: application/json
+
+{
+  "id_cliente": {{clienteRecepcion.response.body.id_cliente}},
+  "id_mesa": {{mesa}},
+  "fecha_hora_inicio": "{{$datetime iso8601 5 d}}",
+  "fecha_hora_fin": "{{$datetime iso8601 121 h}}",
+  "cantidad_personas": 2
+}
+
+### 32. Consultar reservas como recepcionista | 200
+GET {{api}}/reservas
+Authorization: Bearer {{tokenRecepcion}}
+
+### 33. Cancelar reserva como recepcionista | 200
+PATCH {{host}}{{reservaRecepcion.response.body._links.gestionar.href}}
+Authorization: Bearer {{tokenRecepcion}}
+Content-Type: application/json
+
+{
+  "estado": "CANCELADA"
+}
+
+### 34. Intentar desactivar una mesa como recepcionista | 403
+PATCH {{api}}/restaurantes/{{restaurantes.response.body.$[0].id_restaurante}}/mesas/{{mesa}}
+Authorization: Bearer {{tokenRecepcion}}
+Content-Type: application/json
+
+{
+  "activo": false
+}
+
+### 35. Intentar eliminar un cliente como recepcionista | 403
+DELETE {{api}}/clientes/{{clienteRecepcion.response.body.id_cliente}}
+Authorization: Bearer {{tokenRecepcion}}
+
+### 36. Intentar consultar reservas sin sesión | 401
+GET {{api}}/reservas

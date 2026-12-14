@@ -1,0 +1,39 @@
+{
+  "realm": "restaurante-realm",
+  "enabled": true,
+  "roles": {
+    "realm": [
+      {
+        "name": "personal-restaurantes",
+        "description": "Gestiona restaurantes, mesas, clientes y reservas"
+      },
+      {
+        "name": "recepcionista",
+        "description": "Registra o edita clientes y gestiona reservas"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "restaurante-api",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "audiencia-restaurante-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "restaurante-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ]
+}

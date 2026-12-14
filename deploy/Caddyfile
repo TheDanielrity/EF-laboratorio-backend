@@ -1,0 +1,12 @@
+{$API_DOMAIN} {
+    reverse_proxy api:3000
+}
+
+{$KEYCLOAK_DOMAIN} {
+    @admin_restringido {
+        path /admin /admin/*
+        not remote_ip {$KEYCLOAK_ADMIN_CIDR}
+    }
+    respond @admin_restringido 403
+    reverse_proxy keycloak:8080
+}

@@ -1,0 +1,108 @@
+name: CI y despliegue de la API
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Validar API
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+      - run: npm install --no-package-lock --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run build
+      - name: Probar el servidor compilado
+        env:
+          PORT: "3100"
+          DB_HOST: "127.0.0.1"
+          DB_PORT: "1"
+          REDIS_HOST: "127.0.0.1"
+          REDIS_PORT: "1"
+        shell: bash
+        run: |
+          node dist/main.js &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 12 --retry-connrefused --retry-delay 1 \
+            http://127.0.0.1:3100/api/docs/openapi.json |
+            jq -e '.paths["/api/reservas"].post.security[0] | has("keycloak")'
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --header 'Content-Type: application/json' --data '{}' \
+            http://127.0.0.1:3100/api/reservas)
+          test "$status" = "401"
+      - name: Verificar que la imagen se puede construir
+        if: github.event_name == 'pull_request'
+        run: docker build --tag restaurante-reservas-api:ci .
+
+  publicar:
+    name: Publicar imagen en GHCR
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.imagen.outputs.name }}@${{ steps.construir.outputs.digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Identificar imagen
+        id: imagen
+        shell: bash
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - name: Autenticar en GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Construir y publicar
+        id: construir
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.imagen.outputs.name }}:${{ github.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+  desplegar:
+    name: Desplegar en EC2
+    needs: publicar
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.private == true && vars.DEPLOY_EC2 == 'true'
+    runs-on: [self-hosted, linux, x64, restaurante-ec2]
+    environment: ec2
+    concurrency:
+      group: restaurante-ec2
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Descargar, desplegar y verificar
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_REF: ${{ needs.publicar.outputs.image }}
+        shell: bash
+        run: |
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"; rmdir "$DOCKER_CONFIG" 2>/dev/null || true' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          bash deploy/ec2-deploy.sh "$IMAGE_REF"
