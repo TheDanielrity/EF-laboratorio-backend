@@ -17,7 +17,7 @@ async function bootstrap() {
   const openApi = new DocumentBuilder()
     .setTitle('API de reservas de restaurantes')
     .setDescription('Consulta restaurantes y mesas, registra clientes y crea reservas.')
-    .setVersion('1.0.0')
+    .setVersion('1.0.1')
     .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }, 'keycloak')
     .build();
 
