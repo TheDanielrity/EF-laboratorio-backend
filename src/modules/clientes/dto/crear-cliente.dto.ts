@@ -8,7 +8,7 @@ export class CrearClienteDto {
   @MaxLength(100)
   nombre!: string;
 
-  @ApiProperty({ example: 'valeria@example.test', format: 'email', maxLength: 150 })
+  @ApiProperty({ example: 'miguel@example.test', format: 'email', maxLength: 150 })
   @IsEmail()
   @MaxLength(150)
   correo!: string;
